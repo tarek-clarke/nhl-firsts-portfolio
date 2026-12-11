@@ -1,0 +1,136 @@
+name: NHL stat bot
+
+on:
+  schedule:
+    - cron: '7,27,47 0-3,15-23 * * *'
+      timezone: America/Toronto
+    - cron: '7 8 * * *'
+      timezone: America/Toronto
+  workflow_dispatch:
+    inputs:
+      max_days:
+        description: Maximum number of missing dates to backfill
+        type: number
+        default: 90
+      publish:
+        description: Publish a verified stat from yesterday to the configured targets
+        type: boolean
+        default: false
+
+concurrency:
+  group: nhl-stat-bot-state
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  bot:
+    if: ${{ github.event_name != 'schedule' || github.event.schedule == '7 8 * * *' || vars.POST_TARGETS != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    env:
+      HISTORY_START: ${{ vars.HISTORY_START }}
+      GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+      RUN_TOKEN: ${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Check if the nightly slate is final
+        id: slate
+        if: ${{ github.event_name == 'schedule' && github.event.schedule != '7 8 * * *' }}
+        run: |
+          game_date="$(python bot.py slate)"
+          echo "game_date=$game_date" >> "$GITHUB_OUTPUT"
+
+      - name: Restore SQLite state
+        id: state
+        if: ${{ success() && (steps.slate.outcome == 'skipped' || steps.slate.outputs.game_date != '') }}
+        shell: bash
+        run: |
+          if git ls-remote --exit-code --heads origin refs/heads/nhl-bot-state >/dev/null; then
+            git fetch origin refs/heads/nhl-bot-state
+            git worktree add --detach state FETCH_HEAD
+          else
+            code=$?
+            if [[ "$code" != 2 ]]; then
+              exit "$code"
+            fi
+            git worktree add --detach state HEAD
+            git -C state switch --orphan nhl-bot-state
+          fi
+
+      - name: Backfill historical games
+        id: sync
+        if: ${{ steps.state.outcome == 'success' }}
+        env:
+          MAX_DAYS: ${{ inputs.max_days || (steps.slate.outputs.game_date != '' && 2) || 45 }}
+          GAME_DATE: ${{ steps.slate.outputs.game_date }}
+        run: |
+          end_date=()
+          if [[ -n "$GAME_DATE" ]]; then end_date=(--end "$GAME_DATE"); fi
+          python bot.py --db state/history.sqlite3 sync --max-days "$MAX_DAYS" "${end_date[@]}"
+
+      - name: Collect verified event totals
+        if: ${{ steps.sync.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          GAME_DATE: ${{ steps.slate.outputs.game_date }}
+        run: |
+          end_date=()
+          if [[ -n "$GAME_DATE" ]]; then end_date=(--end "$GAME_DATE"); fi
+          python bot.py --db state/history.sqlite3 sync-events --catch-up "${end_date[@]}"
+
+      - name: Save ingested games
+        if: ${{ !cancelled() && steps.state.outcome == 'success' && steps.sync.outcome != 'skipped' }}
+        run: |
+          if [[ -f state/history.sqlite3 ]]; then
+            bash .github/scripts/save_state.sh 'Update NHL history'
+          fi
+
+      - name: Install X client
+        if: ${{ steps.sync.outcome == 'success' && (github.event_name == 'schedule' || inputs.publish) && contains(vars.POST_TARGETS, 'x') }}
+        run: python -m pip install -r requirements.txt
+
+      - name: Review the slate and draft verified firsts
+        id: draft
+        if: ${{ steps.sync.outcome == 'success' }}
+        env:
+          GAME_DATE: ${{ steps.slate.outputs.game_date }}
+          PREVIEW_ALL: ${{ github.event_name == 'workflow_dispatch' && !inputs.publish }}
+          TARGETS: ${{ (github.event_name == 'schedule' || inputs.publish) && vars.POST_TARGETS || '' }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          X_API_KEY: ${{ secrets.X_API_KEY }}
+          X_API_SECRET: ${{ secrets.X_API_SECRET }}
+          X_ACCESS_TOKEN: ${{ secrets.X_ACCESS_TOKEN }}
+          X_ACCESS_TOKEN_SECRET: ${{ secrets.X_ACCESS_TOKEN_SECRET }}
+          BLUESKY_HANDLE: ${{ secrets.BLUESKY_HANDLE }}
+          BLUESKY_APP_PASSWORD: ${{ secrets.BLUESKY_APP_PASSWORD }}
+        run: |
+          draft_options=()
+          if [[ -n "$GAME_DATE" ]]; then draft_options+=(--end "$GAME_DATE"); fi
+          if [[ "$PREVIEW_ALL" == 'true' ]]; then draft_options+=(--all --check-boxscore); fi
+          python bot.py --db state/history.sqlite3 draft --targets "$TARGETS" --run-token "$RUN_TOKEN" "${draft_options[@]}"
+
+      - name: Save publication reservations
+        if: ${{ steps.draft.outcome == 'success' && (github.event_name == 'schedule' || inputs.publish) && vars.POST_TARGETS != '' }}
+        run: bash .github/scripts/save_state.sh 'Reserve verified NHL post'
+
+      - name: Publish to configured accounts
+        id: publish
+        if: ${{ steps.draft.outcome == 'success' && (github.event_name == 'schedule' || inputs.publish) && vars.POST_TARGETS != '' }}
+        env:
+          X_API_KEY: ${{ secrets.X_API_KEY }}
+          X_API_SECRET: ${{ secrets.X_API_SECRET }}
+          X_ACCESS_TOKEN: ${{ secrets.X_ACCESS_TOKEN }}
+          X_ACCESS_TOKEN_SECRET: ${{ secrets.X_ACCESS_TOKEN_SECRET }}
+          BLUESKY_HANDLE: ${{ secrets.BLUESKY_HANDLE }}
+          BLUESKY_APP_PASSWORD: ${{ secrets.BLUESKY_APP_PASSWORD }}
+        run: python bot.py --db state/history.sqlite3 publish --run-token "$RUN_TOKEN"
+
+      - name: Save delivery outcomes
+        if: ${{ !cancelled() && (steps.publish.outcome == 'success' || steps.publish.outcome == 'failure') }}
+        run: bash .github/scripts/save_state.sh 'Record NHL post delivery'
