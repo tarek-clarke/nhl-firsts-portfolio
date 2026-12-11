@@ -94,7 +94,7 @@ def request_json(url, *, payload=None, headers=None, attempts=1):
         try:
             with urlopen(request, timeout=25) as response:
                 return json.load(response)
-        except (HTTPError, URLError, TimeoutError) as error:
+        except (HTTPError, URLError, TimeoutError, ConnectionError) as error:
             code = getattr(error, "code", None)
             if attempt + 1 == attempts or (code and code not in {429, 500, 502, 503, 504}):
                 service = urlsplit(url).hostname

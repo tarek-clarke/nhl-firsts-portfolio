@@ -4,6 +4,7 @@ import unittest
 from contextlib import closing
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
+from io import BytesIO
 from unittest.mock import Mock, patch
 
 import bot
@@ -139,6 +140,13 @@ class VerificationTests(unittest.TestCase):
 
 
 class IngestionTests(unittest.TestCase):
+    def test_nhl_request_retries_after_connection_reset(self):
+        with patch.object(history, "urlopen", side_effect=[
+            ConnectionResetError("connection reset"), BytesIO(b'{"ok": true}')
+        ]) as fetch, patch.object(history.time, "sleep"):
+            self.assertEqual(history.request_json("https://api-web.nhle.com/v1/score", attempts=2), {"ok": True})
+            self.assertEqual(fetch.call_count, 2)
+
     def test_older_goals_use_matching_scoreboard_modifiers(self):
         day = history.CAP_ERA_START
         period = {"number": 3, "periodType": "REG"}
