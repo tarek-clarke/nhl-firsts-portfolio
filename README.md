@@ -9,22 +9,19 @@ The first full backfill covered **25,811 games, 148,686 goals, and 984,490 playe
 - Shane Pinto scored the first Thursday empty-net goal against Vegas recorded as a poke shot in regular-season play. [Published post](https://bsky.app/profile/nhlfirsts.bsky.social/post/3n4fquzpu2v2p) · [NHL play-by-play](https://www.nhl.com/gamecenter/vgk-vs-ott/2026/12/10/2026020501/playbyplay)
 - Mark Kastelic’s 24 penalty minutes and two fighting majors were both cap-era single-game highs for a Bruins skater against Tampa Bay in the regular season. [Published post](https://bsky.app/profile/nhlfirsts.bsky.social/post/3n4fsu6jcuo2e) · [NHL play-by-play](https://api-web.nhle.com/v1/gamecenter/2026020502/play-by-play)
 
-## How it works
+## Methodology
 
-```mermaid
-flowchart LR
-    A["NHL scoreboard, play-by-play, box scores"] --> B["Reconcile goals and record slate coverage"]
-    B --> C["SQLite cap-era history"]
-    C --> D["Compare tonight’s events with earlier games"]
-    D --> E["Verify the selected stat against NHL data"]
-    E --> F["Reserve the delivery and publish to Bluesky"]
-```
+1. **Build the game history.** Ingest NHL scoreboards, play-by-play, and box scores into SQLite. Reconcile goal events to the final score, exclude shootout attempts, and record coverage for each completed regular-season date, including days with zero games.
+2. **Start from what happened.** Look for unusual clock, venue, shot, birthplace, and player-game combinations in real events. In the live feed, Gemini can suggest comparisons and rank candidates once per completed slate. Each proposal is expressed as a fixed set of supported fields that the bot can query.
+3. **Test the claim against history.** Compare the event with the relevant NHL regular-season history through its game date. For a first, an earlier match or an unknown value that could conceal one blocks the claim. Timing records require a unique best mark. For single-game totals, the bot labels ties and identifies the league, team, or matchup being compared.
+4. **Rank for the feed.** Give more weight to clear records and surprising hockey events. A small birthplace sample can add interest to a memorable goal. Extra qualifiers, ties, and repeated subjects can lower a score. The live feed uses a cutoff of 76 for completed slates and 84 for early or live checks.
+5. **Verify and publish.** Recheck the selected stat against the relevant NHL source. The workflow records the evidence and reserves the delivery before it posts the verified sentence to Bluesky. The live feed allows up to four posts per slate, with at least 20 minutes between posting attempts.
 
-- **Coverage.** Each completed regular-season slate gets a coverage entry, including days with zero games. The importer reconciles play-by-play goals against the final score and excludes shootout attempts.
-- **Firsts.** SQLite checks the proposed event against the full comparison window. A missing value that could conceal an earlier match blocks the claim.
-- **Records.** The bot checks single-game totals for assists, penalties, hits, blocked shots, saves, and other tracked events. It distinguishes new records from ties and names the relevant league, team, or matchup scope.
-- **Delivery.** GitHub Actions waits for the slate to finish. SQLite reservations record what was attempted and prevent duplicate posts, including after an ambiguous network failure. The live bot uses at least 20 minutes between posting attempts and at most one post per game per account.
-- **Copy.** The verified sentence is the only text eligible for publication. Gemini can return that sentence, and the bot validates it before publishing.
+### Example review
+
+A local scan of **220 games from November 19 through December 18, 2026** tested goal combinations and existing timing and player-game rules. Five candidates were rechecked against NHL feeds. On December 1, Stian Solberg tied the game with four seconds left. His snap shot was the first by a Norwegian-born player in the final 15 seconds of the third period in salary-cap-era regular-season play. It scored 74 in the review. The scan used no Gemini calls and published no posts. [NHL play-by-play](https://api-web.nhle.com/v1/gamecenter/2026020443/play-by-play)
+
+The code in this repository demonstrates the ingestion, historical comparison, source verification, and delivery logic. The separately operated feed also uses the Gemini discovery and editorial scoring described above.
 
 ## Run locally
 
